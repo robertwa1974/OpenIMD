@@ -82,6 +82,7 @@ For mounting:
 | ST-Link programmer (clone V2 or genuine) with female–female jumper wires | Loading the firmware (section 5) |
 | USB-to-serial adapter, **3.3 V** | Stand-alone set-up. Stacked boards can be set up through the economizer instead. |
 | A computer with VS Code and PlatformIO, and this repository | Building and loading the firmware |
+| Optional: a Bender IR155 and an M5Dial with the IR155 decoder (`src/m5dial`) | Comparison with a certified monitor (section 9.1) |
 
 ---
 
@@ -474,9 +475,88 @@ the whole HV system).
 
    Repeat this check from time to time, for example once a year: it is the only check that catches a
    shorted resistor inside the board's bridge.
-6. If you have a Bender IR155 or another reference monitor, compare readings, **one monitor connected
-   at a time**.
+6. If you have a Bender IR155 or another reference monitor, compare the two (section 9.1).
 7. Confirm the VCU (or the ESP32 nodes on CAN) see OK, warning and fault correctly.
+
+### 9.1 Comparing with a Bender IR155
+
+A certified monitor is the best check that OpenIMD reads correctly in a real vehicle. This
+comparison answers three questions:
+
+- **Readings:** does OpenIMD agree with a certified device under the same conditions?
+- **MHS compatibility:** is OpenIMD's MHS signal really decoded like an IR155's? The frequencies and
+  the duty-to-resistance formula came from Bender's documentation and haven't been checked against
+  a real unit yet (DESIGN_NOTES "Open / verify" item 1).
+- **Response time:** how long does each one take to trip and to recover?
+
+**Rules**
+
+- **One monitor connected at a time.** Each one sees the other's measurement resistors as leakage.
+  Switching a monitor off is **not** enough: an unpowered OpenIMD still has its dividers across the
+  pack. Unplug **J3 and J4** of OpenIMD, or the IR155's HV and earth connections, before switching
+  over.
+- **Same conditions for both:** the same test resistor, the same connection points, the same
+  contactor state (pack only, or the whole system), the same pack voltage.
+- **Compare readings, not trip points.** Your IR155 has its own fixed response value (on its label
+  and in its datasheet). OpenIMD defaults to 150 Ω/V (60k at 400 V).
+- **Expect some difference.** Bender gives the IR155's accuracy as about ±15 %. The IR155 reports
+  one combined value, while OpenIMD reports Rp and Rn; compare the IR155's figure with the lower of
+  Rp and Rn. Several tens of percent apart near the threshold is worth investigating.
+- Check the IR155's datasheet for its supply, pinout, voltage range and start-up time before wiring
+  it. If it works at 48 V, do a bench round first (section 7 set-up), then the truck.
+
+**Equipment**
+
+- Test resistors rated for the pack voltage, each measured with your meter, on a fused lead (the HV
+  tap fuses, section 8.3). At 400 V: about 470k, 150k, 90k, 47k and 20k.
+- The M5Dial with the IR155 decoder (`pio run -e m5dial`; `src/m5dial/main.cpp`), wired to the MHS
+  and OKHS outputs through the MOSFET input stage in `HANDOFF.md` section 7
+  (`INPUT_INVERTED = true`). The same decoder reads both monitors, so differences come from the
+  monitors, not the readout.
+- A stopwatch, or the M5Dial's serial log with timestamps.
+- OpenIMD's serial status line.
+
+**Steps**
+
+For each monitor in turn (the other one unplugged):
+
+1. Healthy: nothing added. Wait for a steady reading.
+2. For each resistor, largest first, from **HV+ to chassis**: isolate the pack, fit the resistor,
+   re-energise, wait for a steady reading (at least a minute), and note the readings below.
+3. Repeat step 2 from **HV− to chassis**.
+4. **Response time:** with the 20k resistor, time from energising to OKHS dropping. Then isolate,
+   remove it, re-energise and time OKHS coming back.
+
+Note for each step:
+
+| Step | Resistor (measured) | Side | IR155 decoded R | IR155 OKHS | OpenIMD Rp / Rn (status line) | OpenIMD decoded R (M5Dial) | OpenIMD OKHS | Difference |
+|---|---|---|---|---|---|---|---|---|
+| Healthy | — | — | | | | | | |
+| 470k | | HV+ | | | | | | |
+| 150k | | HV+ | | | | | | |
+| 90k | | HV+ | | | | | | |
+| 47k | | HV+ | | | | | | |
+| 20k | | HV+ | | | | | | |
+| 470k–20k | | HV− | | | | | | |
+
+| Response time (20k) | IR155 | OpenIMD |
+|---|---|---|
+| Energise → OKHS low | | |
+| Remove → OKHS high | | |
+
+Also note the pack voltage, the contactor state and OpenIMD's `Cy=` / `tau=`.
+
+**What to look for**
+
+- **OpenIMD's status line against its own MHS** (decoded by the M5Dial): these should agree closely.
+  If they don't, the MHS encoding is wrong; raise an issue.
+- **IR155 against OpenIMD:** within the IR155's tolerance. If OpenIMD reads consistently **lower** in
+  the truck than on the bench, its measurement phases are probably timing out on the vehicle's
+  Y-capacitance (`tau=` high, section 9 step 4).
+- **Response time:** OpenIMD should trip in roughly 2–16 s. Much slower than the IR155 in the truck
+  also points at large Y-capacitance.
+- Record the results (an issue in the repository, or a table in `DESIGN_NOTES.md`). They are the
+  first hardware evidence for the readings and the IR155 compatibility.
 
 ---
 
@@ -501,7 +581,7 @@ MHS is a PWM signal at about 9.6 V high (into a 2.2 kΩ load):
 
 At 10 Hz: R (kΩ) = 90 % × 1200 / (duty − 5 %) − 1200, using the lower of Rp and Rn. The frequencies
 and encoding follow the IR155 as documented; they have not yet been checked against a real IR155
-side by side.
+side by side (section 9.1 describes how).
 
 ### 10.2 CAN (iso165C-compatible)
 
