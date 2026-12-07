@@ -41,7 +41,9 @@ simulations behind it.
 
 | ID | Fault | Detection | Output | Evidence | False-healthy risk |
 |---|---|---|---|---|---|
-| C-01 | R0 switch stuck **open** (TPSI2140 dead, EN line open) | Both phases identical: unsolvable, 3 cycles | Device error (diag 0010) | Host: `test_dead_r0_switch_is_device_error`. Bench 6.7 | None |
+| C-01 | **Both** R0 switches stuck open (common cause: EN supply, both TPSI2140s) | Both phases identical: unsolvable, 3 cycles | Device error (diag 0010) | Host: `test_dead_r0_switch_is_device_error`. Bench 6.7 | None |
+| C-01a | **R0P** switch (U8) stuck open, R0N working | Not detected as such: the chassis stays near HV- in both phases, which the solve reads as a low Rn (~40k on a healthy 400 V system) | Insulation fault on HV- (false alarm) | Host: `test_single_dead_r0_switch_never_reads_better_than_reality`, `test_component_faults_do_not_hide_a_real_fault` | None (errs to fault). Corrected 2026-12-06: this row used to say "unsolvable" for a single switch |
+| C-01b | **R0N** switch (U9) stuck open, R0P working | Not detected: the N phase lacks its pull-down, read as extra leakage to HV+ | Healthy system reads low (Rp ~3.6 M instead of 20 M); 30k on either rail still trips | Same tests | None found (readings only err low). Shows as an unexplained low Rp: compare with the periodic known-resistor check |
 | C-02 | R0 switch stuck **closed** (P or N) | Not detected directly; readings wrong (one rail reads ~0.4-1.6 M on a healthy system) | Readings biased low; 30k faults on either rail still trip or give device error | Host: `test_component_faults_do_not_hide_a_real_fault` | None found (errs to false alarm) |
 | C-03 | Both R0 switches commanded on (firmware bug) | Output interlock in `setR0()` | Device error, latched until reset (diag 0020) | Code review only (cannot be triggered without a bug) | None |
 | C-04 | One part shorted in the **VBUS** sense string | Not detected; VBUS reads 33 % high, ratios low | Readings biased low (false alarms near threshold) | Host: `test_component_faults_do_not_hide_a_real_fault` | None found |
@@ -50,7 +52,7 @@ simulations behind it.
 | C-07 | One part shorted in the **E** or **KE** sense string | E/KE mismatch (one channel reads 33 % high) | Earth fault (diag 0040) | Host: `test_component_faults_do_not_hide_a_real_fault` (30k still not healthy). Analysis | None found |
 | C-08 | One part **open** in the VBUS string | VBUS reads ~0 | Device error (diag 0008, "no HV") | Analysis; host `test_no_hv_is_device_error` covers the reaction | None |
 | C-09 | One part open in the E or KE string | That channel reads ~0: E/KE mismatch | Earth fault | Analysis; host `test_broken_ke_wire_is_earth_fault` covers the reaction | None |
-| C-10 | One part open in an R0 string | That phase has no R0: unsolvable | Device error after 3 cycles | Analysis (same as C-01) | None |
+| C-10 | One part open in an R0 string | That phase has no R0: same as its switch stuck open | R0P string: as C-01a (fault on HV-). R0N string: as C-01b (reads low) | Host: as C-01a / C-01b | None found |
 | C-11 | Several parts of one string shorted (common cause: contamination, conductive debris) | Depends on the string: as C-04..C-07 but larger shifts | VBUS / E / KE: biased low or earth fault. **R0 strings: larger blind band** (two of four shorted: ~2x reading) | Analysis | **Yes for R0 strings.** Mitigation: conformal coat, threshold margin, periodic known-resistor check |
 | C-12 | Board contamination between HV nodes and LV ground (across the barrier) | A real leakage path HV to chassis: measured as insulation fault | Fault | Analysis | None (errs to fault) |
 | C-13 | ADC input clamp / ADS1220 damaged on one channel | Channel reads wrong or rail-stuck; E/KE mismatch or unsolvable | Earth fault or device error | Analysis | Not analysed for every failure shape: **open item** |
@@ -93,6 +95,8 @@ simulations behind it.
 | O-06 | Contactor state changes | Cycle restarts; result labelled pack / system | Host: `test_contactor_change_restarts_and_labels_scope` | None |
 | O-07 | Second insulation monitor on the same HV bus (e.g. DC charger's) | Readings disturbed; use INHIBIT | Analysis | Depends on the other monitor: **use INHIBIT** |
 | O-08 | Megger / hi-pot test with J3 connected | Board loads the measurement, ADC inputs overstressed | Procedure: unplug J3 (DESIGN_NOTES "Insulation testing") | n/a (damage, not false reading) |
+| O-09 | Common-mode ripple pulling the chassis below HV- (inverter switching through the Y-caps) | A chassis reading below -13 V (~-50 mV at the ADC, near its AVSS - 0.1 V input limit where it would clip) restarts the phase like a transient; never relaxed, so persistent dips end in a stale reading (device error) | Host: `test_negative_chassis_readings_restart_the_phase` | None (clipped samples are never used) |
+| O-10 | HV+ and HV- swapped in the harness | VBUS reads negative: below 20 V, device error (diag 0008), nothing computed. The J3 housing is polarised; this covers swapped wires | Host: `test_reversed_hv_tap_is_device_error` | None |
 
 ## Outputs and interfaces
 

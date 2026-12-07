@@ -164,7 +164,8 @@ Outputs Monitor::step(uint32_t now, const Inputs& in) {
   const float vlim = (relaxed ? cfg_.vbusStableRelaxed : cfg_.vbusStableFrac) * in.vbus;
   vbusMin_ = fminf(vbusMin_, in.vbus);
   vbusMax_ = fmaxf(vbusMax_, in.vbus);
-  if (vbusMax_ - vbusMin_ > vlim || in.vbusDelta > vlim) {
+  const bool chassisNeg = in.ve < -cfg_.chassisNegV || in.vke < -cfg_.chassisNegV;
+  if (vbusMax_ - vbusMin_ > vlim || in.vbusDelta > vlim || chassisNeg) {
     if (st_.restarts < 255) st_.restarts++;
     st_.transientRestarts++;
     startPhase(st_.phase, now);

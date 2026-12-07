@@ -255,6 +255,24 @@ If it can't connect, use STM32CubeProgrammer with mode **Under reset** and load
 
 Disconnect the ST-Link **before** plugging J3 back in.
 
+### 5.3 Hardware watchdog (optional, recommended)
+
+The firmware starts the microcontroller's independent watchdog itself: if the program hangs, the
+chip resets within 1 s and every output goes low ("not OK"). Setting one option bit makes the
+watchdog start in hardware at every reset instead, so no firmware bug can ever leave it off.
+
+1. Check first that the firmware starts fast enough. With the bit set, the watchdog runs from reset
+   with a 0.5 s timeout until the firmware takes it over. Power-cycle the board a few times: the
+   start-up line must read `OpenIMD fw ... start, ADS1220 ok` **without** `after WATCHDOG reset`, and
+   D7 must settle into its 1 s blink.
+2. In STM32CubeProgrammer (ST-Link connected as in 5.1, J3 unplugged): **Connect**, open **Option
+   bytes** › **User Configuration**, **untick `IWDG_SW`** (unticked = hardware watchdog), **Apply**.
+3. Power-cycle and repeat the check in step 1. If the board now resets over and over (the start-up
+   line repeats with `after WATCHDOG reset`), tick `IWDG_SW` again and raise an issue.
+
+Firmware updates keep the setting. If an upload fails to connect with the bit set, use
+STM32CubeProgrammer with mode **Under reset** (section 5.2).
+
 ---
 
 ## 6. Setting up and calibrating
@@ -351,8 +369,8 @@ with voltage (Ω per volt), so a 48 V test works like a 400 V one with smaller r
 
 Equipment:
 - A 48 V supply with a current limit of a few mA and a **floating** output.
-- Resistors of 100k, 15k and 4.7k.
-- 12 V for the board.
+- Resistors of 100k, 15k and 4.7k, and two 2.2k as MHS / OKHS loads (the IR155 standard load).
+- 12 V for the board, adjustable down to 9 V.
 - The serial status line running.
 
 Wiring: supply + to J3 pin 1, − to J3 pin 3. Join J4 E and KE together; this node is "chassis".
@@ -376,6 +394,24 @@ Then check the two chassis-lead faults:
 - **HV gone:** turn the 48 V supply off. The board shows `mode=DEV` and `diag=0008`, and OKHS drops.
 
 If you use CAN, check the IMD's 0x37 frame on the bus as well (section 10.2).
+
+**Low 12 V (cranking).** The output switches' gate drive falls with the supply. With 2.2k from J2
+pin 3 (MHS) and pin 4 (OKHS) to GND and no test resistor (OKHS high):
+
+| Board supply | OKHS high level (J2 pin 4) | MHS |
+|---|---|---|
+| 12 V | ~9.6 V | 10 Hz, clean edges |
+| 9 V | about 7 V or more | 10 Hz, clean edges |
+
+At 9 V the levels must still be well above a VCU's "high" threshold. MHS needs a scope or the M5Dial
+decoder to see the edges. Neither switch should get warm.
+
+**Resistor voltage effect (with an HV supply, optional).** The divider resistors change value
+slightly with the voltage across them, so a board calibrated at one voltage may read a little
+differently at another. After calibrating (section 6.2), put the same known resistor (e.g. 200k,
+rated for the voltage) from HV+ to chassis at 48 V and then at pack voltage (350–400 V). The two
+`Rp=` readings should agree within about 1 %. Note the difference: it decides whether a later
+revision needs a different resistor type.
 
 ---
 

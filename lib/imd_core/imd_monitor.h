@@ -47,6 +47,13 @@ struct Config {
   // averaging window (reported as a "relaxed" cycle) - e.g. steady driving with ripple on the pack.
   uint8_t maxRestarts = 5;
   float vbusStableRelaxed = 0.02f;
+  // Chassis below HV-: the resistive network can only put the chassis between HV- and HV+, so a
+  // reading below -chassisNegV is common-mode ripple (inverter switching through the Y-caps). Near
+  // and below the ADS1220's AVSS - 0.1 V input limit it would also be clipped, turning ripple into a
+  // DC offset. Treated like a pack-voltage transient: the phase starts again. 13 V at the pack side
+  // = ~50 mV at the ADC (divider gain 267.67). Never relaxed: persistent negative readings end in a
+  // stale reading (device error) rather than a measurement built on clipped samples.
+  float chassisNegV = 13.0f;
   // No valid measurement for this long while HV is live -> "stale": a stale reading is not a healthy
   // one, so MHS shows device error (40 Hz) and OKHS / IMD_OK drop until a valid cycle completes.
   // INHIBIT freezes the age (neither grows nor resets): a fresh result must follow within the rest of

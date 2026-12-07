@@ -89,7 +89,9 @@ E carries the R0 switches; KE only has its own divider. Both should read the sam
   This meets the handoff requirement that a broken chassis wire never reads as perfect isolation.
 
 ### Device self-tests (firmware)
-- R0 switch stuck open: VE does not move between phases -> device error (40 Hz).
+- Both R0 switches stuck open: VE does not move between phases -> device error (40 Hz). One switch
+  open is not detected as such but never reads healthier than reality: a dead R0P reads as an HV-
+  fault (trips), a dead R0N makes Rp read low (fault matrix C-01a/b; corrected 2026-12-06).
 - R0 switch stuck closed: both phases give the same ratio -> device error.
 - VISO monitor (PA0, VISO/2): outside 4.5-5.6 V -> device error.
 - ADS1220: registers read back at start (retried every 5 s if dead), conversion timeout, and every
@@ -363,6 +365,11 @@ Behaviour:
   `state=DEGRADED`, the frame `DEG` with mode `DEV` (Rp/Rn there are the last result, for
   diagnostics), CAN sets "R_ISO outdated". It clears with the next valid measurement. (No HV or a
   bad VISO is a device error straight away.)
+- **Chassis below HV-** (common-mode ripple from the inverter through the Y-caps): a VE or VKE
+  reading below -13 V (~-50 mV at the ADC, approaching the ADS1220's AVSS - 0.1 V input limit, where
+  it would clip and turn ripple into an offset) restarts the phase like a pack-voltage transient. Not
+  relaxed after repeated restarts: if it never clears, the reading goes stale (device error) rather
+  than being built on clipped samples (`test_negative_chassis_readings_restart_the_phase`).
 - **R0 interlock**: the output function refuses to turn on both R0 switches; if it is ever asked to,
   both stay off and the board latches a device error (MHS 40 Hz, OKHS low) until reset. The state
   machine never requests it; this guards against a future bug.
@@ -376,7 +383,7 @@ Behaviour:
   EEPROM emulation would erase "bank 2" on the single-bank 128 kB part (forced to bank 1), and the
   FDCAN HAL is off by default (switched on).
 
-Host tests (`pio test -e native`, 63 tests): bridge solve over a 6 x 6 grid of Rp/Rn, extrapolation, MHS
+Host tests (`pio test -e native`, 66 tests): bridge solve over a 6 x 6 grid of Rp/Rn, extrapolation, MHS
 encode -> IR155 decode round trip, and the state machine against a simulated vehicle (Y-cap,
 leakage, broken E or KE wire, dead switch, no HV, inhibit, contactor change, 1 uF Y-cap, +/-0.5 V
 noise, pack-voltage swings with the Y-cap step response: +/-3 % holds the reading and goes stale
@@ -665,6 +672,23 @@ Not adopted, and why:
 | Ferrite bead ahead of the buck to keep 1.25 MHz ripple off MHS/OKHS | MHS/OKHS are 10-50 Hz PWM / DC levels into the VCU's input filtering; tens of mV of 1.25 MHz on a ~10 V level do not change what it reads. |
 | Barrier creepage of 9-10 mm for reinforced insulation | Those figures come from IEC 60664-1's general material-group columns; for printed-board surfaces the standard has a separate, smaller column (2.5 mm basic at 500 V, PD2). Both remain marked "verify" (item 3 below). The board's answer is the slots past the pin rows plus conformal coating of the HV side (which lowers the pollution degree), not wider-body isolators. |
 | Check that a J2 plug clears the economizer when stacked | J2 is on the top side with its mating face at the board's left edge: the plug leaves sideways, away from the economizer below. Only the enclosure wall can interfere: check when mounting. |
+
+## Peer review 3 (2026-12-06)
+
+A third external review of rev A, before ordering. No hardware change came out of it: rev A is
+ordered unchanged. Firmware, tests and documentation changes only.
+
+| # | Finding | Response |
+|---|---|---|
+| 1 | The E/KE broken-wire check only works while R0P is on | Already so: it runs only at the end of phase P. Covered by the broken E, broken KE and both-broken (= J4 unplugged) tests. Separate chassis points: manual section 3, fault matrix E-04 |
+| 2 | An MCU hang leaves a valid-looking PWM running | The firmware runs the IWDG (1 s) and holds the outputs low until it starts. In reset the pins float; TI's ISO776x truth table gives the **default output for an open input**, low for the F version, so no pull-downs are needed. **Adopted:** optional hardware watchdog via the `IWDG_SW` option bit (manual 5.3), after checking start-up stays under the 0.5 s reset-default timeout |
+| 3 | A dead R0 switch reads as perfect insulation | Not as stated, but the single-switch case was untested and the fault matrix was wrong. Worked through and **tested**: dead R0P reads as an HV- fault (trips), dead R0N reads low; 30k faults on either rail still trip with either switch dead. Fault matrix C-01a/b, C-10 corrected |
+| 4 | Rp is measured near 0 V (poor resolution) and the ADC can clip below AVSS | Resolution only suffers at 10-50 MOhm, far from the trip point, where an HV+ fault pulls the chassis well up. The ADS1220 reads small negative inputs (two's complement) down to AVSS - 0.1 V, and the ~90 Hz input filter attenuates inverter ripple ~40 dB. **Declined:** a positive reference for the 18k bottoms (an extra part and calibration term). **Adopted instead:** the chassis-below-HV- guard above |
+| 5 | Thick-film voltage coefficient | The 1.2M strings already use Yageo RV1206 high-voltage parts (the schematic shows no part numbers). Calibration is done near pack voltage, which moves only ~+/-10 % around it; the E string sees 0-0.83 Vbus between phases. Estimated well under 1 %, against a 50 % threshold margin. **Declined for rev A; measured instead:** the manual's 48 V vs 400 V check (section 7) decides whether rev B needs Vishay CRHV / KOA HV73-type parts |
+| 6 | Large chassis swings make settling slow | Inherent to the method. The firmware estimates Cy and tau every cycle; manual section 9 covers large Y-capacitance |
+| minor | J3 unkeyed / reversed HV tap | The Micro-Fit housing is polarised. Swapped wires: VBUS negative -> device error, nothing computed (`test_reversed_hv_tap_is_device_error`, fault matrix O-10) |
+| minor | Q2/Q4 gate drive at 9 V | ~-2.7 V gate drive for a few mA. Bench check added (manual section 7) |
+| minor | ADS1220 50/60 Hz filter mode | Already set on purpose: 50/60 Hz rejection exists only at 20 SPS; this board runs 90 SPS (`ads1220.cpp` REG2 comment) |
 
 ## Open / verify
 

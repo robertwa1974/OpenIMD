@@ -28,6 +28,7 @@ struct Plant {
   float rdivE = 4.818e6f, rdivKE = 4.818e6f;
   bool eBroken = false, keBroken = false, switchDead = false;
   bool pStuckOn = false, nStuckOn = false;   // R0 switch shorted (always on)
+  bool pDead = false, nDead = false;         // one R0 switch failed open (never conducts)
   float r0p = 0.0f, r0n = 0.0f;              // per-side R0 if one string differs (0 = r0)
   bool eTiedToHvp = false;            // calibration wiring: E and KE jumpered to HV+
   float err[3] = {1.0f, 1.0f, 1.0f};  // per-channel gain error of the real hardware (VBUS, VE, VKE)
@@ -52,9 +53,9 @@ struct Plant {
     r0pOn = r0pOn || pStuckOn;
     r0nOn = r0nOn || nStuckOn;
     const float gR0p = 1.0f / (r0p > 0.0f ? r0p : r0), gR0n = 1.0f / (r0n > 0.0f ? r0n : r0);
-    const float gTop = g(rp) + (r0pOn && sw ? gR0p : 0.0f);
+    const float gTop = g(rp) + (r0pOn && sw && !pDead ? gR0p : 0.0f);
     const float gBot = g(rn) + (eBroken ? 0.0f : 1.0f / rdivE) + (keBroken ? 0.0f : 1.0f / rdivKE) +
-                       (r0nOn && sw ? gR0n : 0.0f);
+                       (r0nOn && sw && !nDead ? gR0n : 0.0f);
     if (c2 > 0.0f) {   // two capacitances: integrate (0.5 ms steps)
       const float h = 0.0005f;
       for (float t = 0; t < dt; t += h) {
@@ -78,8 +79,8 @@ struct Plant {
     Inputs in;
     in.vbus = vbus + rnd();
     if (eBroken) {  // E node: only its own divider and the R0 switches
-      const float gt = (r0p && !switchDead) ? 1.0f / r0 : 0.0f;
-      const float gb = 1.0f / rdivE + ((r0n && !switchDead) ? 1.0f / r0 : 0.0f);
+      const float gt = (r0p && !switchDead && !pDead) ? 1.0f / r0 : 0.0f;
+      const float gb = 1.0f / rdivE + ((r0n && !switchDead && !nDead) ? 1.0f / r0 : 0.0f);
       in.ve = vbus * gt / (gt + gb) + rnd();
     } else {
       in.ve = vch + rnd();
@@ -404,8 +405,9 @@ static void test_viso_out_of_window_is_device_error() {
 // none may look healthy. (They may cause false alarms or device errors: that is the safe side.)
 // A shorted R0-string part does shift the trip point: see docs/safety/fault-response-matrix.md.
 static void test_component_faults_do_not_hide_a_real_fault() {
-  enum F { PStuck, NStuck, VbusPartShort, R0pPartShort, R0nPartShort, VePartShort, KePartShort };
-  const F faults[] = {PStuck, NStuck, VbusPartShort, R0pPartShort, R0nPartShort, VePartShort, KePartShort};
+  enum F { PStuck, NStuck, PDead, NDead, VbusPartShort, R0pPartShort, R0nPartShort, VePartShort, KePartShort };
+  const F faults[] = {PStuck, NStuck, PDead, NDead, VbusPartShort, R0pPartShort, R0nPartShort, VePartShort,
+                      KePartShort};
   for (F f : faults) {
     for (int rail = 0; rail < 2; rail++) {
       Sim s;
@@ -413,6 +415,8 @@ static void test_component_faults_do_not_hide_a_real_fault() {
       switch (f) {
         case PStuck: p.pStuckOn = true; break;
         case NStuck: p.nStuckOn = true; break;
+        case PDead: p.pDead = true; break;
+        case NDead: p.nDead = true; break;
         case VbusPartShort: p.err[0] = 4.818f / 3.618f; break;   // one of four 1.2M shorted
         case R0pPartShort: p.r0p = 360e3f; break;
         case R0nPartShort: p.r0n = 360e3f; break;
@@ -472,6 +476,58 @@ static void test_dead_r0_switch_is_device_error() {
   s.run(30.0f);
   TEST_ASSERT_TRUE(s.mon.status().mode == MhsMode::DeviceError);
   TEST_ASSERT_FALSE(s.out.okhs);
+}
+
+// One R0 switch failed open, healthy insulation (peer review 3, item 3: "a dead switch reads as
+// perfect insulation"). A dead R0P leaves the chassis near HV- in both phases, which the solve reads
+// as an HV- fault: OKHS must drop. A dead R0N leaves the N phase without its pull-down, which the
+// solve reads as extra leakage to HV+: the result may be low, never higher than the truth.
+static void test_single_dead_r0_switch_never_reads_better_than_reality() {
+  {
+    Sim s;
+    s.plant.pDead = true;
+    s.run(40.0f);
+    TEST_ASSERT_FALSE_MESSAGE(s.out.okhs, "dead R0P switch looked healthy");
+  }
+  {
+    Sim s;
+    s.plant.nDead = true;
+    s.run(40.0f);
+    const Status& st = s.mon.status();
+    TEST_ASSERT_TRUE(st.haveResult);
+    TEST_ASSERT_TRUE_MESSAGE(st.rp <= 20e6f * 1.05f, "dead R0N switch: Rp read higher than real");
+    TEST_ASSERT_TRUE_MESSAGE(st.rn <= 20e6f * 1.05f, "dead R0N switch: Rn read higher than real");
+  }
+}
+
+// HV+ and HV- swapped in the harness: VBUS reads negative -> device error, nothing computed.
+static void test_reversed_hv_tap_is_device_error() {
+  Sim s;
+  s.plant.vbus = -400.0f;
+  s.run(10.0f);
+  TEST_ASSERT_TRUE(s.mon.status().mode == MhsMode::DeviceError);
+  TEST_ASSERT_TRUE(s.mon.status().noHv);
+  TEST_ASSERT_FALSE(s.out.okhs);
+}
+
+// Chassis readings below HV- (common-mode ripple, possibly clipped at the ADC) restart the phase
+// instead of being averaged in; afterwards the reading is still right.
+static void test_negative_chassis_readings_restart_the_phase() {
+  Sim s;
+  s.plant.rp = 1e6f;
+  s.run(15.0f);
+  const uint32_t before = s.mon.status().transientRestarts;
+  for (int i = 0; i < 20; i++) {        // 0.7 s of samples with E/KE dipping 20 V below HV-
+    s.plant.advance(0.035f, s.out.r0p, s.out.r0n);
+    Inputs in = s.plant.read(s.out.r0p, s.out.r0n);
+    if (i % 2 == 0) in.ve = in.vke = -20.0f;
+    s.t += 35;
+    s.out = s.mon.step(s.t, in);
+  }
+  TEST_ASSERT_TRUE(s.mon.status().transientRestarts > before);
+  s.run(20.0f);
+  assertRel(1e6f, s.mon.status().rp, 0.03f);
+  TEST_ASSERT_TRUE(s.out.okhs);
 }
 
 static void test_inhibit_opens_both_switches_and_holds_state() {
@@ -810,6 +866,9 @@ int main() {
   RUN_TEST(test_broken_e_wire_is_earth_fault_not_perfect_isolation);
   RUN_TEST(test_no_hv_is_device_error);
   RUN_TEST(test_dead_r0_switch_is_device_error);
+  RUN_TEST(test_single_dead_r0_switch_never_reads_better_than_reality);
+  RUN_TEST(test_reversed_hv_tap_is_device_error);
+  RUN_TEST(test_negative_chassis_readings_restart_the_phase);
   RUN_TEST(test_inhibit_opens_both_switches_and_holds_state);
   RUN_TEST(test_contactor_change_restarts_and_labels_scope);
   RUN_TEST(test_large_y_cap_still_converges);
